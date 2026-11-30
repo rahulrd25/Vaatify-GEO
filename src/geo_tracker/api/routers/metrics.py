@@ -3,7 +3,8 @@ Analytics, Share of Voice & Citation Metrics Router.
 Calculates real-time Share of Voice (SoV), engine performance, competitor benchmarks, and citation logs.
 """
 from typing import Optional
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
@@ -191,3 +192,40 @@ def list_alerts(
             "triggered_at": a.triggered_at.isoformat() if a.triggered_at else None
         })
     return alerts
+
+class UpdateAlertStatusRequest(BaseModel):
+    status: str  # "unread", "acknowledged", "dismissed"
+
+@router.patch(
+    "/alerts/{alert_id}",
+    summary="Update Drift Alert Status",
+    dependencies=[Depends(verify_api_or_user_auth)]
+)
+def update_alert_status(
+    alert_id: str,
+    payload: UpdateAlertStatusRequest,
+    user_id: Optional[str] = Depends(get_current_user_id),
+    session: Session = Depends(get_db_session)
+):
+    """Allows users to acknowledge or dismiss a drift alert with tenant isolation."""
+    record = (
+        session.query(DriftAlertModel, PromptModel)
+        .join(PromptModel, DriftAlertModel.prompt_id == PromptModel.id)
+        .filter(DriftAlertModel.id == alert_id)
+        .first()
+    )
+
+    if not record:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
+
+    alert, prompt = record
+
+    if user_id:
+        brand_profile = get_user_brand(session, user_id)
+        brand_id = brand_profile.id if brand_profile else None
+        if prompt.user_id != user_id and (not brand_id or prompt.brand_id != brand_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    alert.status = payload.status
+    session.commit()
+    return {"id": alert.id, "status": alert.status}

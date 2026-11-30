@@ -93,3 +93,36 @@ def test_schedule_api_endpoints():
     assert updated_data["frequency"] == "daily"
     assert updated_data["hour_utc"] == 10
     assert updated_data["next_run_at"] is not None
+
+def test_cron_trigger_endpoint(monkeypatch):
+    monkeypatch.setenv("CRON_SECRET", "super-secret-cron-token")
+
+    # 1. Reject request with missing secret
+    res_no_secret = client.post("/api/v1/schedule/cron-trigger")
+    assert res_no_secret.status_code == 401
+
+    # 2. Reject request with invalid secret
+    res_bad_secret = client.post(
+        "/api/v1/schedule/cron-trigger",
+        headers={"X-Cron-Secret": "wrong-token"}
+    )
+    assert res_bad_secret.status_code == 401
+
+    # 3. Accept valid secret via X-Cron-Secret header
+    res_good_secret = client.post(
+        "/api/v1/schedule/cron-trigger",
+        headers={"X-Cron-Secret": "super-secret-cron-token"}
+    )
+    assert res_good_secret.status_code == 200
+    data = res_good_secret.json()
+    assert data["status"] == "ok"
+    assert "executed_count" in data
+    assert "timestamp" in data
+
+    # 4. Accept valid secret via Bearer Authorization header
+    res_bearer = client.post(
+        "/api/v1/schedule/cron-trigger",
+        headers={"Authorization": "Bearer super-secret-cron-token"}
+    )
+    assert res_bearer.status_code == 200
+    assert res_bearer.json()["status"] == "ok"

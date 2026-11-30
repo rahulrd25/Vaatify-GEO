@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import List, Optional
 from sqlalchemy.orm import Session
-from src.geo_tracker.storage.models import PromptModel, RunModel
+from src.geo_tracker.storage.models import PromptModel, RunModel, DriftAlertModel
 
 class Repository:
     def __init__(self, session: Session):
@@ -61,6 +61,30 @@ class Repository:
         self.session.commit()
         self.session.refresh(run)
         return run
+
+    def save_drift_alert(
+        self,
+        prompt_id: str,
+        engine: str,
+        alert_type: str,
+        previous_status: bool,
+        new_status: bool,
+        status: str = "unread",
+        triggered_at: Optional[datetime] = None
+    ) -> DriftAlertModel:
+        alert = DriftAlertModel(
+            prompt_id=prompt_id,
+            engine=engine,
+            alert_type=alert_type,
+            previous_status=previous_status,
+            new_status=new_status,
+            status=status,
+            triggered_at=triggered_at or datetime.now(timezone.utc)
+        )
+        self.session.add(alert)
+        self.session.commit()
+        self.session.refresh(alert)
+        return alert
 
     def get_runs_for_prompt(
         self,

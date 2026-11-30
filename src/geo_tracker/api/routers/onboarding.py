@@ -6,7 +6,7 @@ competitor matrix initialization, and brand account onboarding persistence.
 import uuid
 import datetime
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, HTTPException, status, Request
+from fastapi import APIRouter, Depends, Query, HTTPException, status, Request, BackgroundTasks
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import select
@@ -24,6 +24,7 @@ from src.geo_tracker.api.utils.tenant import get_current_user_id
 from src.geo_tracker.api.security.rate_limiter import rate_limiter
 from src.geo_tracker.agent.copilot_service import CopilotAgentService
 from src.geo_tracker.config import is_production
+from src.geo_tracker.api.routers.pipeline import run_pipeline_task
 
 router = APIRouter(prefix="/api/v1/onboarding", tags=["User Onboarding & Brand Setup"])
 
@@ -160,6 +161,7 @@ def get_onboarding_status(
 )
 def complete_onboarding(
     request: CompleteOnboardingRequest,
+    background_tasks: BackgroundTasks,
     current_user_id: Optional[str] = Depends(get_current_user_id),
     session: Session = Depends(get_db_session)
 ):
@@ -280,6 +282,10 @@ def complete_onboarding(
         )
 
     session.commit()
+
+    # Automatically queue baseline evaluation run in background for newly added prompts
+    if request.prompts:
+        background_tasks.add_task(run_pipeline_task, mode="api", user_id=target_user_id)
 
     return {
         "status": "completed",

@@ -4,7 +4,8 @@ Handles natural language GEO advisory chat, structured proposal generation, and 
 """
 import datetime
 from typing import Optional
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from src.geo_tracker.api.security.api_key import verify_api_or_user_auth
@@ -85,6 +86,37 @@ def list_recommendations(
         }
         for r in recs
     ]
+
+class UpdateRecommendationStatusRequest(BaseModel):
+    status: str  # "pending", "applied", "dismissed"
+
+@router.patch(
+    "/recommendations/{recommendation_id}",
+    summary="Update Strategic Recommendation Status",
+    dependencies=[Depends(verify_api_or_user_auth)]
+)
+def update_recommendation_status(
+    recommendation_id: str,
+    payload: UpdateRecommendationStatusRequest,
+    user_id: Optional[str] = Depends(get_current_user_id),
+    session: Session = Depends(get_db_session)
+):
+    """Allows users to mark strategic recommendations as applied or dismissed with tenant verification."""
+    rec = session.get(AgentRecommendationModel, recommendation_id)
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recommendation not found")
+
+    if user_id and rec.prompt_id:
+        prompt = session.get(PromptModel, rec.prompt_id)
+        if prompt:
+            brand_profile = get_user_brand(session, user_id)
+            brand_id = brand_profile.id if brand_profile else None
+            if prompt.user_id != user_id and (not brand_id or prompt.brand_id != brand_id):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    rec.status = payload.status
+    session.commit()
+    return {"id": rec.id, "status": rec.status}
 
 @router.post(
     "/chat",
