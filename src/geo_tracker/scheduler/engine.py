@@ -103,7 +103,7 @@ class MonitoringScheduler:
             except asyncio.CancelledError:
                 break
 
-    async def _evaluate_due_schedules(self):
+    async def _evaluate_due_schedules(self) -> int:
         now = datetime.now(timezone.utc)
         session_factory = create_session_factory()
         
@@ -143,7 +143,7 @@ class MonitoringScheduler:
             session.commit()
 
         if not due_schedules:
-            return
+            return 0
 
         logger.info(f"⚡ [Scheduler] Found {len(due_schedules)} due schedule(s) for automated evaluation.")
 
@@ -155,6 +155,11 @@ class MonitoringScheduler:
 
         # Wait for this batch to complete
         await asyncio.gather(*tasks, return_exceptions=True)
+        return len(due_schedules)
+
+    async def trigger_due_schedules_now(self) -> int:
+        """Direct external trigger to evaluate all due schedules without waiting for loop interval."""
+        return await self._evaluate_due_schedules()
 
     async def _execute_scheduled_run(self, sch_info: Dict[str, Any], initial_delay: float = 0.0):
         if initial_delay > 0:

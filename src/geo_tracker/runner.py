@@ -153,6 +153,24 @@ def run_pipeline(
                     saved_runs.append(run_record)
                     logger.info(f"Successfully saved run [{run_record.id}] for prompt [{prompt.id}] engine [{engine_name}].")
 
+                    # Detect citation flip against immediate prior run on this engine
+                    prior_run = session.query(RunModel).filter(
+                        RunModel.prompt_id == prompt.id,
+                        RunModel.engine == engine_name,
+                        RunModel.id != run_record.id
+                    ).order_by(RunModel.run_timestamp.desc()).first()
+
+                    if prior_run is not None and prior_run.brand_cited != run_record.brand_cited:
+                        flip_type = "gained_citation" if run_record.brand_cited else "lost_citation"
+                        repo.save_drift_alert(
+                            prompt_id=prompt.id,
+                            engine=engine_name,
+                            alert_type=flip_type,
+                            previous_status=prior_run.brand_cited,
+                            new_status=run_record.brand_cited,
+                            triggered_at=run_record.run_timestamp
+                        )
+
                 except Exception as err:
                     err_str = str(err)
                     if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower():
@@ -162,6 +180,16 @@ def run_pipeline(
                             f"Pipeline execution failed for prompt_id='{prompt.id}' on engine='{engine_name}': {err}"
                         )
                     continue
+
+        # 5. Analyze competitor gaps and update strategic action cards
+        if saved_runs:
+            from src.geo_tracker.agent.gap_analyzer import analyze_run_gaps
+            analyze_run_gaps(
+                session=session,
+                runs=saved_runs,
+                brand_name=comp_config.brand.name if comp_config and comp_config.brand else "My Brand",
+                brand_domain=comp_config.brand.domain if comp_config and comp_config.brand else ""
+            )
 
         return saved_runs
 
