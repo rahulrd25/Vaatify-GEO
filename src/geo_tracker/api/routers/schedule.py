@@ -3,10 +3,12 @@ Automated Scheduled Monitoring Router.
 Manages automated evaluation frequencies (weekly, daily, manual) and immediate audit dispatch.
 """
 import uuid
+import os
+import hmac
 from typing import Optional
 from datetime import datetime, timezone
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Header, status
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
@@ -16,6 +18,7 @@ from src.geo_tracker.storage.session import get_db_session
 from src.geo_tracker.storage.models import MonitoringScheduleModel
 from src.geo_tracker.scheduler.engine import compute_next_run
 from src.geo_tracker.api.utils.tenant import get_current_user_id, get_user_brand
+from src.geo_tracker.config import is_production
 
 router = APIRouter(prefix="/api/v1/schedule", tags=["Automated Monitoring"])
 
@@ -219,4 +222,34 @@ async def trigger_schedule_evaluation(
     return {
         "status": "triggered",
         "message": f"Automated evaluation dispatched for brand '{brand_name}'."
+    }
+
+def verify_cron_secret(
+    x_cron_secret: Optional[str] = Header(None, alias="X-Cron-Secret"),
+    authorization: Optional[str] = Header(None)
+):
+    """Validates external cron invocation token with constant-time HMAC check."""
+    expected = os.getenv("CRON_SECRET", "")
+    token = x_cron_secret
+    if not token and authorization and authorization.startswith("Bearer "):
+        token = authorization[7:].strip()
+
+    if is_production() or expected:
+        if not token or not expected or not hmac.compare_digest(token, expected):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid cron credentials.")
+    return True
+
+@router.post(
+    "/cron-trigger",
+    summary="Trigger Due Scheduled Evaluations (Cron Webhook)",
+    dependencies=[Depends(verify_cron_secret)]
+)
+async def cron_trigger_evaluations():
+    """External cron webhook for Fly.io scale-to-zero environments."""
+    from src.geo_tracker.scheduler.engine import global_scheduler
+    executed = await global_scheduler.trigger_due_schedules_now()
+    return {
+        "status": "ok",
+        "executed_count": executed,
+        "timestamp": datetime.now(timezone.utc).isoformat()
     }
