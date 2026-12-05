@@ -170,31 +170,51 @@ def verify_supabase_jwt(token: str) -> Dict[str, Any]:
         else:
             del _TOKEN_CACHE[token_hash]
 
-    # 2. Strategy A: Local secret HMAC-SHA256 (if SUPABASE_JWT_SECRET is configured)
+    header, unverified_payload, _, _, _ = decode_jwt_unverified(token_clean)
+    alg = str(header.get("alg") or "").upper()
+    if not alg or alg == "NONE":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unsupported or missing JWT algorithm.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # 2. Strategy A: Local secret HMAC-SHA256 (only for symmetric HS256 tokens)
     jwt_secret = os.getenv("SUPABASE_JWT_SECRET")
-    if jwt_secret and jwt_secret.strip():
+    if alg == "HS256" and jwt_secret and jwt_secret.strip():
         payload = verify_jwt_signature_hs256(token_clean, jwt_secret.strip())
         cache_duration = min(CACHE_TTL_SECONDS, max(5.0, float(payload.get("exp", now + 60)) - now))
         _TOKEN_CACHE[token_hash] = (payload, now + cache_duration)
         return payload
 
-    # 3. Strategy B: Supabase Auth Verification API
+    # 3. Strategy B: Supabase Auth Verification API (handles ES256/RS256 & fallback HS256)
     supabase_url = os.getenv("NEXT_PUBLIC_SUPABASE_URL") or os.getenv("SUPABASE_URL")
-    supabase_anon_key = os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY") or os.getenv("SUPABASE_ANON_KEY")
+    supabase_anon_key = (
+        os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY")
+        or os.getenv("SUPABASE_ANON_KEY")
+        or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    )
 
     if supabase_url and supabase_anon_key:
         payload = verify_jwt_via_supabase_api(token_clean, supabase_url.strip(), supabase_anon_key.strip())
-        _TOKEN_CACHE[token_hash] = (payload, now + CACHE_TTL_SECONDS)
+        exp = unverified_payload.get("exp")
+        ttl = CACHE_TTL_SECONDS if exp is None else min(CACHE_TTL_SECONDS, max(0.0, float(exp) - now))
+        if ttl > 0:
+            _TOKEN_CACHE[token_hash] = (payload, now + ttl)
         return payload
 
     # 4. Fallback if no verification secrets or URLs are available (local development only)
     from src.geo_tracker.config import is_production
     if is_production():
+        if alg != "HS256":
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Server configuration error: SUPABASE_URL and SUPABASE_ANON_KEY are required to verify {alg} tokens.",
+            )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Server configuration error: Neither SUPABASE_JWT_SECRET nor NEXT_PUBLIC_SUPABASE_URL is configured for token verification.",
         )
 
     # In non-production without configured Supabase URL, decode payload for testing
-    _, payload, _, _, _ = decode_jwt_unverified(token_clean)
-    return payload
+    return unverified_payload
