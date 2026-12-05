@@ -22,9 +22,13 @@ from src.geo_tracker.api.security.jwt_auth import (
 from src.geo_tracker.api.utils.tenant import get_current_user_id
 
 
-def create_test_jwt(payload: dict, secret: str = "test-jwt-secret-key-1234567890") -> str:
-    """Helper to create a cryptographically valid HS256 JWT for tests."""
-    header = {"alg": "HS256", "typ": "JWT"}
+def create_test_jwt(
+    payload: dict,
+    secret: str = "test-jwt-secret-key-1234567890",
+    alg: str = "HS256",
+) -> str:
+    """Helper to create a JWT with configurable algorithm header for tests."""
+    header = {"alg": alg, "typ": "JWT"}
     header_b64 = _base64url_encode(json.dumps(header).encode("utf-8"))
     payload_b64 = _base64url_encode(json.dumps(payload).encode("utf-8"))
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
@@ -178,3 +182,52 @@ def test_token_cache_avoids_repeated_api_calls(monkeypatch):
         res2 = verify_supabase_jwt(token)
         assert res2["sub"] == "cached_user_uuid"
         assert mock_get.call_count == 1
+
+
+def test_es256_jwt_falls_back_to_supabase_api_even_with_jwt_secret(monkeypatch):
+    """Modern Supabase projects sign user JWTs with ES256; verify it routes to Supabase Auth API."""
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", "legacy-hs256-secret-that-cannot-verify-es256")
+    monkeypatch.setenv("SUPABASE_URL", "https://demo.supabase.co")
+    monkeypatch.setenv("SUPABASE_ANON_KEY", "anon-test-key")
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "id": "es256_user_uuid_123",
+        "email": "founder@acme.com",
+        "role": "authenticated",
+    }
+
+    es256_token = create_test_jwt({"sub": "es256_user_uuid_123", "exp": time.time() + 3600}, alg="ES256")
+
+    with patch("httpx.Client.get", return_value=mock_resp) as mock_get:
+        verified = verify_supabase_jwt(es256_token)
+        assert verified["sub"] == "es256_user_uuid_123"
+        assert verified["email"] == "founder@acme.com"
+        assert mock_get.call_count == 1
+
+
+def test_alg_none_jwt_rejected(monkeypatch):
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", "some-secret")
+    token = create_test_jwt({"sub": "attacker", "exp": time.time() + 3600}, alg="none")
+
+    with pytest.raises(HTTPException) as exc_info:
+        verify_supabase_jwt(token)
+    assert exc_info.value.status_code == 401
+
+
+def test_es256_production_requires_supabase_api_config(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", "legacy-hs256-secret")
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NEXT_PUBLIC_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_ANON_KEY", raising=False)
+    monkeypatch.delenv("NEXT_PUBLIC_SUPABASE_ANON_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+
+    es256_token = create_test_jwt({"sub": "es256_user", "exp": time.time() + 3600}, alg="ES256")
+
+    with pytest.raises(HTTPException) as exc_info:
+        verify_supabase_jwt(es256_token)
+    assert exc_info.value.status_code == 500
+    assert "ES256" in exc_info.value.detail
