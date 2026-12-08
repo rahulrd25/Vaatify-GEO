@@ -12,6 +12,7 @@ import {
   Play,
   Calendar,
   ShieldCheck,
+  AlertTriangle,
   Globe
 } from 'lucide-react';
 import { BrandProfile, MonitoringSchedule } from '@/types';
@@ -49,7 +50,7 @@ export default function SettingsView({
   const [isTriggering, setIsTriggering] = useState(false);
   const [scheduleMsg, setScheduleMsg] = useState<string | null>(null);
 
-  const fetchSchedule = useCallback(async () => {
+  const fetchSchedule = useCallback(async (): Promise<MonitoringSchedule | null> => {
     try {
       const headers: Record<string, string> = {
         ...(apiKey ? { 'X-API-Key': apiKey } : {}),
@@ -60,12 +61,14 @@ export default function SettingsView({
         headers,
       });
       if (res.ok) {
-        const data = await res.json();
+        const data: MonitoringSchedule = await res.json();
         setSchedule(data);
+        return data;
       }
     } catch (err) {
       console.error('Failed to fetch monitoring schedule:', err);
     }
+    return null;
   }, [apiKey, userId, sessionToken]);
 
   useEffect(() => {
@@ -135,15 +138,22 @@ export default function SettingsView({
         headers,
       });
       if (res.ok) {
-        setScheduleMsg('Audit dispatched in background worker.');
-        setTimeout(() => {
-          fetchSchedule();
-          onRefresh();
-          setScheduleMsg(null);
-        }, 3000);
+        setScheduleMsg('Audit running in background...');
+        for (let i = 0; i < 15; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const latest = await fetchSchedule();
+          if (latest && latest.last_run_status !== 'running') {
+            break;
+          }
+        }
+        onRefresh();
+        setScheduleMsg(null);
+      } else {
+        setScheduleMsg('Could not start audit. Please contact our support team.');
       }
     } catch (err) {
       console.error('Failed to trigger scheduled run:', err);
+      setScheduleMsg('Network error triggering audit. Please contact our support team.');
     } finally {
       setIsTriggering(false);
     }
@@ -448,14 +458,47 @@ export default function SettingsView({
               </div>
 
               {schedule?.last_run_at && (
-                <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200 dark:border-slate-800">
-                  <span className="flex items-center gap-1">
-                    <ShieldCheck className="h-3 w-3 text-emerald-600" />
-                    Last audit: {new Date(schedule.last_run_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold uppercase">
-                    {schedule.last_run_status || 'Success'}
-                  </span>
+                <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                    <span className="flex items-center gap-1">
+                      {schedule.last_run_status === 'failed' || schedule.last_run_status === 'partial' ? (
+                        <AlertTriangle className={`h-3 w-3 ${schedule.last_run_status === 'failed' ? 'text-rose-600' : 'text-amber-600'}`} />
+                      ) : (
+                        <ShieldCheck className="h-3 w-3 text-emerald-600" />
+                      )}
+                      Last audit: {new Date(schedule.last_run_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                    <span
+                      className={`font-semibold uppercase ${
+                        schedule.last_run_status === 'failed'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : schedule.last_run_status === 'partial'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : schedule.last_run_status === 'running'
+                          ? 'text-sky-600 dark:text-sky-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {schedule.last_run_status || 'Success'}
+                    </span>
+                  </div>
+                  {schedule.user_message && (schedule.last_run_status === 'failed' || schedule.last_run_status === 'partial') && (
+                    <div
+                      className={`p-2 rounded text-[11px] leading-snug border ${
+                        schedule.last_run_status === 'failed'
+                          ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800/60'
+                          : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-800/60'
+                      }`}
+                    >
+                      {schedule.user_message}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {scheduleMsg && (
+                <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  {scheduleMsg}
                 </div>
               )}
 

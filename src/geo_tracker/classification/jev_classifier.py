@@ -1,9 +1,14 @@
+import logging
+import os
+import re
 from typing import List, Dict, Any, Optional
 from typesafe_sdk import TypeSafeClient, Noul
-from src.geo_tracker.config import load_settings, CompetitorsFileConfig
+from src.geo_tracker.config import CompetitorsFileConfig
 from src.geo_tracker.connectors.base import NormalizedResponse
 from src.geo_tracker.classification.base import BaseClassifier, ClassificationResult
 from src.geo_tracker.classification.domain_matcher import match_citations
+
+logger = logging.getLogger("geo_tracker.classifier")
 
 class JevClassifierError(Exception):
     """Raised when Jev TypeSafe classification API fails."""
@@ -15,7 +20,8 @@ class JevClassifier(BaseClassifier):
     Combines deterministic domain citation matching with atomic Jev Noul mention evaluation.
     """
     def __init__(self, api_key: Optional[str] = None, model: str = "jev-1.13.0"):
-        self.api_key = api_key or load_settings().typesafe_api_key
+        raw_key = api_key if api_key is not None else os.getenv("TYPESAFE_API_KEY", "")
+        self.api_key = raw_key.strip()
         self.model = model
 
     def classify(
@@ -53,37 +59,35 @@ class JevClassifier(BaseClassifier):
                 instructions=f"Does this text mention {comp.name} by name?"
             )
 
-        try:
-            with TypeSafeClient(api_key=self.api_key) as client:
-                res = client.system_one(
-                    state={"text": response.raw_response_text},
-                    questions=questions,
-                    model=self.model
+        raw_text = response.raw_response_text or ""
+        if not self.api_key or "your_" in self.api_key or "your-" in self.api_key:
+            logger.info("TYPESAFE_API_KEY not configured; using deterministic keyword matching.")
+            brand_mentioned, competitors_mentioned = self._match_mentions_regex(
+                raw_text, brand_name, competitors_config.competitors
+            )
+        else:
+            try:
+                with TypeSafeClient(api_key=self.api_key) as client:
+                    res = client.system_one(
+                        state={"text": raw_text},
+                        questions=questions,
+                        model=self.model
+                    )
+
+                    brand_ans = res.answers.get("is_brand_mentioned")
+                    brand_mentioned = bool(getattr(brand_ans, 'result', False)) if brand_ans else False
+
+                    competitors_mentioned: List[str] = []
+                    for q_key, comp_name in comp_key_map.items():
+                        comp_ans = res.answers.get(q_key)
+                        if comp_ans and bool(getattr(comp_ans, 'result', False)):
+                            competitors_mentioned.append(comp_name)
+
+            except Exception as err:
+                logger.warning(f"TypeSafe API unavailable ({err}). Using deterministic keyword matching.")
+                brand_mentioned, competitors_mentioned = self._match_mentions_regex(
+                    raw_text, brand_name, competitors_config.competitors
                 )
-
-                brand_ans = res.answers.get("is_brand_mentioned")
-                brand_mentioned = bool(getattr(brand_ans, 'result', False)) if brand_ans else False
-
-                competitors_mentioned: List[str] = []
-                for q_key, comp_name in comp_key_map.items():
-                    comp_ans = res.answers.get(q_key)
-                    if comp_ans and bool(getattr(comp_ans, 'result', False)):
-                        competitors_mentioned.append(comp_name)
-
-        except Exception as err:
-            # Deterministic regex word-boundary fallback
-            import re
-            import logging
-            logger = logging.getLogger("geo_tracker.classifier")
-            logger.warning(f"TypeSafe API unavailable ({err}). Using deterministic keyword matching.")
-
-            raw_text = response.raw_response_text or ""
-            brand_mentioned = bool(re.search(rf"\b{re.escape(brand_name)}\b", raw_text, re.IGNORECASE))
-
-            competitors_mentioned: List[str] = []
-            for comp in competitors_config.competitors:
-                if re.search(rf"\b{re.escape(comp.name)}\b", raw_text, re.IGNORECASE):
-                    competitors_mentioned.append(comp.name)
 
         # 3. Position Ranking, Snippet Extraction & Prominence Scoring
         raw_text = response.raw_response_text or ""
@@ -147,3 +151,16 @@ class JevClassifier(BaseClassifier):
             snippet_text=snippet_text,
             prominence_score=prominence_score
         )
+
+    @staticmethod
+    def _match_mentions_regex(
+        raw_text: str,
+        brand_name: str,
+        competitors: List[Any]
+    ) -> tuple[bool, List[str]]:
+        brand_mentioned = bool(re.search(rf"\b{re.escape(brand_name)}\b", raw_text, re.IGNORECASE))
+        competitors_mentioned = [
+            comp.name for comp in competitors
+            if re.search(rf"\b{re.escape(comp.name)}\b", raw_text, re.IGNORECASE)
+        ]
+        return brand_mentioned, competitors_mentioned

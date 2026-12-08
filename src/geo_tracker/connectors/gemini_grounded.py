@@ -1,6 +1,6 @@
+import os
 import httpx
 from typing import List, Optional
-from src.geo_tracker.config import load_settings
 from src.geo_tracker.connectors.base import BaseConnector, NormalizedResponse, Citation
 
 class GeminiAPIError(Exception):
@@ -13,12 +13,15 @@ class GeminiGroundedConnector(BaseConnector):
     Parses response text and grounding metadata citations.
     """
     def __init__(self, api_key: Optional[str] = None, model: str = "gemini-3.8-flash", timeout: float = 30.0):
-        self.api_key = api_key or load_settings().gemini_api_key
+        raw_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
+        self.api_key = raw_key.strip()
         self.model = model
         self.timeout = timeout
         self.api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
 
     def fetch(self, prompt_text: str) -> NormalizedResponse:
+        if not self.api_key:
+            raise GeminiAPIError("GEMINI_API_KEY is not configured.")
         headers = {
             "Content-Type": "application/json"
         }

@@ -1,6 +1,6 @@
+import os
 import httpx
 from typing import List, Optional
-from src.geo_tracker.config import load_settings
 from src.geo_tracker.connectors.base import BaseConnector, NormalizedResponse, Citation
 
 class PerplexityAPIError(Exception):
@@ -13,11 +13,14 @@ class PerplexityConnector(BaseConnector):
     Extracts raw response text and native citations.
     """
     def __init__(self, api_key: Optional[str] = None, timeout: float = 30.0):
-        self.api_key = api_key or load_settings().perplexity_api_key
+        raw_key = api_key if api_key is not None else os.getenv("PERPLEXITY_API_KEY", "")
+        self.api_key = raw_key.strip()
         self.timeout = timeout
         self.api_url = "https://api.perplexity.ai/chat/completions"
 
     def fetch(self, prompt_text: str) -> NormalizedResponse:
+        if not self.api_key:
+            raise PerplexityAPIError("PERPLEXITY_API_KEY is not configured.")
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json"

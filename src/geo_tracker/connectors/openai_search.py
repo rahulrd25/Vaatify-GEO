@@ -1,7 +1,7 @@
+import os
 import httpx
 import re
 from typing import List, Optional
-from src.geo_tracker.config import load_settings
 from src.geo_tracker.connectors.base import BaseConnector, NormalizedResponse, Citation
 
 class OpenAIAPIError(Exception):
@@ -14,13 +14,15 @@ class OpenAISearchConnector(BaseConnector):
     Normalizes responses and extracts inline web citations and references.
     """
     def __init__(self, api_key: Optional[str] = None, model: str = "gpt-4o-mini", timeout: float = 30.0):
-        settings = load_settings()
-        self.api_key = api_key or getattr(settings, "openai_api_key", None) or "openai-dev-mock-key"
+        raw_key = api_key if api_key is not None else os.getenv("OPENAI_API_KEY", "")
+        self.api_key = raw_key.strip()
         self.model = model
         self.timeout = timeout
         self.api_url = "https://api.openai.com/v1/chat/completions"
 
     def fetch(self, prompt_text: str) -> NormalizedResponse:
+        if not self.api_key:
+            raise OpenAIAPIError("OPENAI_API_KEY is not configured.")
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json"

@@ -144,6 +144,7 @@ function MainDashboard() {
   // Billing state for banner and trial expiration enforcement
   const [billing, setBilling] = useState<BillingStatus | null>(null);
   const [isUpgrading, setIsUpgrading] = useState(false);
+  const [pipelineNotice, setPipelineNotice] = useState<{ status: string; message: string } | null>(null);
 
   const fetchBilling = useCallback(async () => {
     try {
@@ -228,6 +229,7 @@ function MainDashboard() {
 
   const handleTriggerRun = async () => {
     setIsLoading(true);
+    setPipelineNotice(null);
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -253,6 +255,12 @@ function MainDashboard() {
             if (statusRes.ok) {
               const statusData = await statusRes.json();
               if (!statusData.is_running) {
+                if (statusData.user_message) {
+                  setPipelineNotice({
+                    status: statusData.status || 'partial',
+                    message: statusData.user_message,
+                  });
+                }
                 break;
               }
             }
@@ -261,9 +269,18 @@ function MainDashboard() {
           }
         }
         await fetchBackendData();
+      } else {
+        setPipelineNotice({
+          status: 'failed',
+          message: 'Unable to start AI audit right now. Please contact our support team for assistance.',
+        });
       }
     } catch (err) {
       console.error('Failed to trigger pipeline run:', err);
+      setPipelineNotice({
+        status: 'failed',
+        message: 'Network error during AI audit. Please contact our support team for assistance.',
+      });
     } finally {
       setIsLoading(false);
     }
@@ -384,6 +401,30 @@ function MainDashboard() {
                   <span>Reactivate with Pro ($149/mo)</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Partial / Failed Engine Run Support Notice */}
+          {pipelineNotice && (
+            <div
+              className={`mb-6 p-3.5 rounded-lg border flex items-center justify-between gap-3 text-xs ${
+                pipelineNotice.status === 'failed'
+                  ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200'
+                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{pipelineNotice.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPipelineNotice(null)}
+                className="p-1 opacity-70 hover:opacity-100 rounded cursor-pointer"
+                aria-label="Dismiss notice"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
 

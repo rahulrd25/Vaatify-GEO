@@ -1,5 +1,6 @@
 import logging
-from typing import Dict, List, Optional
+import os
+from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from src.geo_tracker.config import (
@@ -20,14 +21,69 @@ from src.geo_tracker.storage.models import RunModel, PromptModel
 
 logger = logging.getLogger("geo_tracker.runner")
 
+ENGINE_DISPLAY_NAMES: Dict[str, str] = {
+    "chatgpt": "ChatGPT",
+    "gemini": "Gemini",
+    "claude": "Claude",
+    "perplexity": "Perplexity",
+    "google_ai_overview": "Google AI Overview",
+}
+
+ENGINE_ENV_VARS: Dict[str, str] = {
+    "chatgpt": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "claude": "ANTHROPIC_API_KEY",
+    "perplexity": "PERPLEXITY_API_KEY",
+}
+
+
+def is_api_key_configured(api_key: Optional[str]) -> bool:
+    """Returns False when an API key is missing or still uses a template placeholder."""
+    if not api_key or not api_key.strip():
+        return False
+    val = api_key.strip()
+    return not (
+        "-dev-mock" in val
+        or "your-" in val
+        or "your_" in val
+        or val.startswith("pplx-dev")
+        or val.startswith("sk-ant-dev")
+    )
+
+
+def format_engine_name(engine_key: str) -> str:
+    return ENGINE_DISPLAY_NAMES.get(engine_key, engine_key.replace("_", " ").title())
+
+
+def build_user_support_message(
+    unavailable_engines: List[str],
+    failed: bool = False,
+    partial: bool = False,
+) -> Optional[str]:
+    """Formats a clear user-facing notice without leaking internal env var names."""
+    if failed:
+        if unavailable_engines:
+            names = ", ".join(format_engine_name(e) for e in unavailable_engines)
+            return f"Audit failed to retrieve results from {names}. Please contact our support team for assistance."
+        return "Audit failed to retrieve AI engine results. Please contact our support team for assistance."
+
+    if unavailable_engines:
+        names = ", ".join(format_engine_name(e) for e in unavailable_engines)
+        return f"No results returned for {names}. Please contact our support team for assistance."
+    if partial:
+        return "Some AI engines did not return results during the audit. Please contact our support team for assistance."
+    return None
+
+
 def run_pipeline(
     connectors: Optional[Dict[str, BaseConnector]] = None,
     classifier: Optional[BaseClassifier] = None,
     db_session: Optional[Session] = None,
     competitors_config: Optional[CompetitorsFileConfig] = None,
-    mode: str = "hybrid",
+    mode: Optional[str] = None,
     user_id: Optional[str] = None,
     brand_id: Optional[str] = None,
+    execution_report: Optional[Dict[str, Any]] = None,
 ) -> List[RunModel]:
     """
     Executes the end-to-end GEO Visibility Tracker pipeline:
@@ -92,21 +148,15 @@ def run_pipeline(
         else:
             comp_config = load_competitors_config("config/competitors.yaml")
 
-        # 3. Instantiate connectors based on collection mode
+        # 3. Instantiate connectors based on collection mode (defaults to 'api' for low-RAM safety)
+        resolved_mode = (mode or os.getenv("GEO_PIPELINE_MODE", "api")).strip().lower()
         if connectors:
             active_connectors = connectors
-        elif mode == "browser":
+        elif resolved_mode == "browser":
             active_connectors = {
                 "google_ai_overview": BrowserCollector()
             }
-        elif mode == "api":
-            active_connectors = {
-                "chatgpt": OpenAISearchConnector(),
-                "gemini": GeminiGroundedConnector(),
-                "claude": ClaudeSearchConnector(),
-                "perplexity": PerplexityConnector()
-            }
-        else:  # hybrid default
+        elif resolved_mode == "hybrid":
             active_connectors = {
                 "chatgpt": OpenAISearchConnector(),
                 "gemini": GeminiGroundedConnector(),
@@ -114,15 +164,27 @@ def run_pipeline(
                 "perplexity": PerplexityConnector(),
                 "google_ai_overview": BrowserCollector()
             }
+        else:
+            active_connectors = {
+                "chatgpt": OpenAISearchConnector(),
+                "gemini": GeminiGroundedConnector(),
+                "claude": ClaudeSearchConnector(),
+                "perplexity": PerplexityConnector()
+            }
 
         active_classifier: BaseClassifier = classifier or JevClassifier()
+        succeeded_engines: set[str] = set()
+        engine_issues: Dict[str, str] = {}
 
         # 4. Execute pipeline per prompt and engine
         for prompt in active_prompts:
             for engine_name, connector in active_connectors.items():
-                api_key = getattr(connector, "api_key", None)
-                if api_key and ("-dev-mock" in api_key or "your-" in api_key or api_key.startswith("pplx-dev") or api_key.startswith("sk-ant-dev")):
-                    logger.info(f"Skipping engine [{engine_name}] (unconfigured mock key).")
+                if hasattr(connector, "api_key") and not is_api_key_configured(getattr(connector, "api_key", None)):
+                    env_hint = ENGINE_ENV_VARS.get(engine_name, "API key")
+                    if engine_name not in engine_issues:
+                        msg = f"{env_hint} is not configured."
+                        engine_issues[engine_name] = msg
+                        logger.warning(f"⚠️ [Pipeline] Engine [{engine_name}] skipped: {msg}")
                     continue
 
                 try:
@@ -151,6 +213,7 @@ def run_pipeline(
                         prominence_score=classification.prominence_score
                     )
                     saved_runs.append(run_record)
+                    succeeded_engines.add(engine_name)
                     logger.info(f"Successfully saved run [{run_record.id}] for prompt [{prompt.id}] engine [{engine_name}].")
 
                     # Detect citation flip against immediate prior run on this engine
@@ -174,12 +237,42 @@ def run_pipeline(
                 except Exception as err:
                     err_str = str(err)
                     if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower():
-                        logger.warning(f"Engine [{engine_name}] quota exceeded or rate limited (429). Skipped gracefully.")
+                        reason = f"Quota exceeded or rate limited (429): {err_str}"
+                        logger.warning(f"⚠️ [Pipeline] Engine [{engine_name}] rate limited for prompt_id='{prompt.id}': {err_str}")
                     else:
+                        reason = err_str
                         logger.error(
-                            f"Pipeline execution failed for prompt_id='{prompt.id}' on engine='{engine_name}': {err}"
+                            f"❌ [Pipeline] Engine [{engine_name}] failed for prompt_id='{prompt.id}': {err_str}"
                         )
+                    engine_issues[engine_name] = reason
                     continue
+
+        unavailable = sorted(e for e in engine_issues if e not in succeeded_engines)
+        # If an engine failed on some prompts after succeeding on others, still flag it
+        all_issue_engines = sorted(engine_issues.keys())
+        audit_failed = len(saved_runs) == 0
+
+        if execution_report is not None:
+            execution_report.update({
+                "status": "failed" if audit_failed else ("partial" if all_issue_engines else "success"),
+                "saved_count": len(saved_runs),
+                "succeeded_engines": sorted(succeeded_engines),
+                "unavailable_engines": all_issue_engines,
+                "engine_errors": engine_issues,
+                "user_message": build_user_support_message(all_issue_engines, failed=audit_failed),
+            })
+
+        if audit_failed:
+            detail_summary = "; ".join(f"{eng}: {msg}" for eng, msg in engine_issues.items()) or "No engines produced results."
+            logger.error(f"❌ [Pipeline] Audit failed (0 runs saved across {len(active_prompts)} prompt(s)): {detail_summary}")
+            raise RuntimeError(f"Audit failed (0 runs saved). {detail_summary}")
+
+        if unavailable:
+            detail_summary = "; ".join(f"{eng}: {engine_issues[eng]}" for eng in unavailable)
+            logger.warning(
+                f"⚠️ [Pipeline] Partial audit complete: saved {len(saved_runs)} run(s) via {sorted(succeeded_engines)}; "
+                f"unavailable engines -> {detail_summary}"
+            )
 
         # 5. Analyze competitor gaps and update strategic action cards
         if saved_runs:
