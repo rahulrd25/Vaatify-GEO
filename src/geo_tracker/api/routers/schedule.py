@@ -17,6 +17,7 @@ from src.geo_tracker.api.security.rate_limiter import rate_limiter
 from src.geo_tracker.storage.session import get_db_session
 from src.geo_tracker.storage.models import MonitoringScheduleModel
 from src.geo_tracker.scheduler.engine import compute_next_run
+from src.geo_tracker.runner import build_user_support_message
 from src.geo_tracker.api.utils.tenant import get_current_user_id, get_user_brand
 from src.geo_tracker.config import is_production
 
@@ -40,6 +41,38 @@ class ScheduleResponse(BaseModel):
     last_run_at: Optional[str] = None
     next_run_at: Optional[str] = None
     last_run_status: Optional[str] = None
+    unavailable_engines: list[str] = []
+    user_message: Optional[str] = None
+
+
+def _to_schedule_response(schedule: MonitoringScheduleModel) -> ScheduleResponse:
+    from src.geo_tracker.scheduler.engine import global_scheduler
+
+    details = global_scheduler.last_run_details.get(schedule.id, {})
+    unavailable_engines = details.get("unavailable_engines", [])
+    user_message = details.get("user_message")
+
+    if not user_message and schedule.last_run_status in ("failed", "partial"):
+        user_message = build_user_support_message(
+            unavailable_engines,
+            failed=(schedule.last_run_status == "failed"),
+            partial=(schedule.last_run_status == "partial"),
+        )
+
+    return ScheduleResponse(
+        id=schedule.id,
+        brand=schedule.brand,
+        frequency=schedule.frequency,
+        day_of_week=schedule.day_of_week,
+        hour_utc=schedule.hour_utc,
+        minute_utc=schedule.minute_utc,
+        is_active=schedule.is_active,
+        last_run_at=schedule.last_run_at.isoformat() if schedule.last_run_at else None,
+        next_run_at=schedule.next_run_at.isoformat() if schedule.next_run_at else None,
+        last_run_status=schedule.last_run_status,
+        unavailable_engines=unavailable_engines,
+        user_message=user_message,
+    )
 
 @router.get(
     "",
@@ -83,18 +116,7 @@ def get_monitoring_schedule(
         session.commit()
         session.refresh(schedule)
 
-    return ScheduleResponse(
-        id=schedule.id,
-        brand=schedule.brand,
-        frequency=schedule.frequency,
-        day_of_week=schedule.day_of_week,
-        hour_utc=schedule.hour_utc,
-        minute_utc=schedule.minute_utc,
-        is_active=schedule.is_active,
-        last_run_at=schedule.last_run_at.isoformat() if schedule.last_run_at else None,
-        next_run_at=schedule.next_run_at.isoformat() if schedule.next_run_at else None,
-        last_run_status=schedule.last_run_status
-    )
+    return _to_schedule_response(schedule)
 
 @router.put(
     "",
@@ -159,18 +181,7 @@ def update_monitoring_schedule(
     session.commit()
     session.refresh(schedule)
 
-    return ScheduleResponse(
-        id=schedule.id,
-        brand=schedule.brand,
-        frequency=schedule.frequency,
-        day_of_week=schedule.day_of_week,
-        hour_utc=schedule.hour_utc,
-        minute_utc=schedule.minute_utc,
-        is_active=schedule.is_active,
-        last_run_at=schedule.last_run_at.isoformat() if schedule.last_run_at else None,
-        next_run_at=schedule.next_run_at.isoformat() if schedule.next_run_at else None,
-        last_run_status=schedule.last_run_status
-    )
+    return _to_schedule_response(schedule)
 
 @router.post(
     "/trigger",

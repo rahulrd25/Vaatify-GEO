@@ -10,7 +10,7 @@ from typing import Optional, Dict, Any
 from sqlalchemy import select
 from src.geo_tracker.storage.session import create_session_factory
 from src.geo_tracker.storage.models import MonitoringScheduleModel
-from src.geo_tracker.runner import run_pipeline
+from src.geo_tracker.runner import run_pipeline, build_user_support_message
 
 logger = logging.getLogger("geo_tracker.scheduler")
 logging.basicConfig(level=logging.INFO)
@@ -69,6 +69,7 @@ class MonitoringScheduler:
         self.semaphore = asyncio.Semaphore(max_concurrent_workers)
         self._running = False
         self._task: Optional[asyncio.Task] = None
+        self.last_run_details: Dict[str, Dict[str, Any]] = {}
 
     async def start(self):
         """Starts the scheduler background task loop."""
@@ -183,18 +184,40 @@ class MonitoringScheduler:
 
             start_time = datetime.now(timezone.utc)
             run_status = "success"
-            
+            report: Dict[str, Any] = {}
+
             try:
                 # Run the pipeline in an executor thread so it doesn't block the async event loop
                 loop = asyncio.get_running_loop()
                 await loop.run_in_executor(
                     None,
-                    lambda: run_pipeline(user_id=user_id, brand_id=brand_id)
+                    lambda: run_pipeline(user_id=user_id, brand_id=brand_id, execution_report=report)
                 )
-                logger.info(f"✓ [Scheduler] Completed scheduled evaluation for brand '{brand_name}'.")
+                run_status = report.get("status", "success")
+                if run_status == "partial":
+                    self.last_run_details[sch_id] = {
+                        "unavailable_engines": report.get("unavailable_engines", []),
+                        "user_message": report.get("user_message"),
+                        "backend_error": "; ".join(
+                            f"{eng}: {msg}" for eng, msg in report.get("engine_errors", {}).items()
+                        ),
+                    }
+                    logger.warning(
+                        f"⚠️ [Scheduler] Partial evaluation for '{brand_name}': "
+                        f"{self.last_run_details[sch_id]['backend_error']}"
+                    )
+                else:
+                    self.last_run_details.pop(sch_id, None)
+                    logger.info(f"✓ [Scheduler] Completed scheduled evaluation for brand '{brand_name}'.")
             except Exception as e:
                 logger.error(f"❌ [Scheduler] Scheduled run failed for '{brand_name}': {e}")
                 run_status = "failed"
+                unavailable = report.get("unavailable_engines", [])
+                self.last_run_details[sch_id] = {
+                    "unavailable_engines": unavailable,
+                    "user_message": report.get("user_message") or build_user_support_message(unavailable, failed=True),
+                    "backend_error": str(e),
+                }
 
             # Update schedule state & compute next run time
             with session_factory() as session:
