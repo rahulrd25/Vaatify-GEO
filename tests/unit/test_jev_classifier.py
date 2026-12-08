@@ -83,3 +83,25 @@ def test_jev_classify_fallback_on_api_failure(classifier, comp_config):
     assert res.brand_mentioned is True
     assert "Proseo" in res.competitors_mentioned
     assert "Peec" not in res.competitors_mentioned
+
+
+def test_jev_classify_without_typesafe_key_uses_regex_directly(monkeypatch, comp_config):
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    clf = JevClassifier()
+    response = NormalizedResponse(
+        engine="gemini",
+        raw_response_text="Omnia leads AI search tracking alongside Peec.",
+        citations=[Citation(url="https://useomnia.com")]
+    )
+
+    with patch("src.geo_tracker.classification.jev_classifier.TypeSafeClient") as MockClientClass:
+        res = clf.classify(response, comp_config.brand, comp_config)
+        MockClientClass.assert_not_called()
+
+    assert res.brand_mentioned is True
+    assert res.brand_cited is True
+    assert "Peec" in res.competitors_mentioned

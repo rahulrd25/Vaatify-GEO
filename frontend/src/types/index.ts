@@ -75,5 +75,7 @@ export interface MonitoringSchedule {
   last_run_at: string | null;
   next_run_at: string | null;
   last_run_status: string | null;
+  unavailable_engines?: string[];
+  user_message?: string | null;
 }
 

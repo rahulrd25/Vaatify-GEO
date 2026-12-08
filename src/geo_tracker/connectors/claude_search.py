@@ -1,6 +1,6 @@
+import os
 import httpx
 from typing import List, Optional
-from src.geo_tracker.config import load_settings
 from src.geo_tracker.connectors.base import BaseConnector, NormalizedResponse, Citation
 
 class ClaudeAPIError(Exception):
@@ -13,12 +13,15 @@ class ClaudeSearchConnector(BaseConnector):
     Extracts text response and web search citations.
     """
     def __init__(self, api_key: Optional[str] = None, model: str = "claude-3-5-haiku-20241022", timeout: float = 30.0):
-        self.api_key = api_key or load_settings().anthropic_api_key
+        raw_key = api_key if api_key is not None else os.getenv("ANTHROPIC_API_KEY", "")
+        self.api_key = raw_key.strip()
         self.model = model
         self.timeout = timeout
         self.api_url = "https://api.anthropic.com/v1/messages"
 
     def fetch(self, prompt_text: str) -> NormalizedResponse:
+        if not self.api_key:
+            raise ClaudeAPIError("ANTHROPIC_API_KEY is not configured.")
         headers = {
             "x-api-key": self.api_key,
             "anthropic-version": "2023-06-01",
