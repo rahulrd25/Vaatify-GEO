@@ -15,7 +15,7 @@ class GeminiGroundedConnector(BaseConnector):
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, timeout: float = 30.0):
         raw_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
         self.api_key = raw_key.strip()
-        self.model = (model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")).strip()
+        self.model = (model or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")).strip()
         self.timeout = timeout
         self.api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
 
