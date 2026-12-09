@@ -174,7 +174,8 @@ class CopilotAgentService:
         user_message: str,
         history: List[AgentHistoryMessage]
     ) -> Optional[Dict[str, Any]]:
-        api_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={self.gemini_api_key}"
+        model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         
         contents = []
         for h in history[-4:]:
@@ -195,7 +196,11 @@ class CopilotAgentService:
         }
 
         with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(api_url, json=payload)
+            resp = client.post(
+                api_url,
+                headers={"x-goog-api-key": self.gemini_api_key, "Content-Type": "application/json"},
+                json=payload,
+            )
 
             if resp.status_code == 200:
                 data = resp.json()

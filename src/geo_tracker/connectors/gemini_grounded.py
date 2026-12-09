@@ -12,18 +12,19 @@ class GeminiGroundedConnector(BaseConnector):
     Connector for Google Gemini API with Google Search Grounding.
     Parses response text and grounding metadata citations.
     """
-    def __init__(self, api_key: Optional[str] = None, model: str = "gemini-3.8-flash", timeout: float = 30.0):
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, timeout: float = 30.0):
         raw_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
         self.api_key = raw_key.strip()
-        self.model = model
+        self.model = (model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")).strip()
         self.timeout = timeout
-        self.api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+        self.api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
 
     def fetch(self, prompt_text: str) -> NormalizedResponse:
         if not self.api_key:
             raise GeminiAPIError("GEMINI_API_KEY is not configured.")
         headers = {
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
         }
         payload = {
             "contents": [
