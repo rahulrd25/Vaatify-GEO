@@ -174,7 +174,7 @@ class CopilotAgentService:
         user_message: str,
         history: List[AgentHistoryMessage]
     ) -> Optional[Dict[str, Any]]:
-        model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
         api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         
         contents = []
