@@ -34,9 +34,13 @@ def test_gemini_fetch_success(connector):
         ]
     }
 
-    with patch("httpx.Client.post", return_value=mock_response):
+    with patch("httpx.Client.post", return_value=mock_response) as mock_post:
         result = connector.fetch("Tell me about Omnia")
 
+    called_url = mock_post.call_args.args[0]
+    called_headers = mock_post.call_args.kwargs.get("headers", {})
+    assert "key=" not in called_url
+    assert called_headers.get("x-goog-api-key") == "gemini-test"
     assert result.engine == "gemini"
     assert "Omnia monitors" in result.raw_response_text
     assert len(result.citations) == 1
